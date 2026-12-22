@@ -59,14 +59,69 @@ public final class ProfileUpgradeTest {
         Profile roundTrip = store.load().get(0);
         assertEquals("old-stable-id", roundTrip.id); assertEquals("Мой профиль", roundTrip.name);
         assertEquals("old-config-private-placeholder", roundTrip.config);
-        assertEquals(Profile.EXCEPT_SELECTED, roundTrip.mode); assertEquals(2, roundTrip.packages.size());
-        assertTrue(roundTrip.packages.contains("org.example.bank")); assertEquals("previous-private-placeholder", roundTrip.previousConfig);
+        assertEquals(Profile.EXCEPT_SELECTED, roundTrip.mode); assertEquals(2, roundTrip.packages().size());
+        assertTrue(roundTrip.vpnPackages.isEmpty());
+        assertTrue(roundTrip.packages().contains("org.example.bank")); assertEquals("previous-private-placeholder", roundTrip.previousConfig);
         assertEquals("old-stable-id", store.getSelectedId());
         byte[] encrypted = Files.readAllBytes(target.toPath());
         assertFalse(new String(encrypted, StandardCharsets.ISO_8859_1).contains("private-placeholder"));
         Cipher decrypt = Cipher.getInstance("AES/GCM/NoPadding");
         decrypt.init(Cipher.DECRYPT_MODE, TEST_KEY, new GCMParameterSpec(128, encrypted, 5, 12)); decrypt.updateAAD(MAGIC);
         assertEquals(1, new JSONObject(new String(decrypt.doFinal(encrypted, 17, encrypted.length - 17), StandardCharsets.UTF_8)).getInt("version"));
+    }
+    @Test public void migrates025ProfilesAndKeepsSelectionsSeparateAcrossModeChanges() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        ProfileStore store = store(context);
+        JSONArray array = new JSONArray();
+        for (String mode : new String[]{Profile.ONLY_SELECTED, Profile.EXCEPT_SELECTED, Profile.ALL}) {
+            array.put(new JSONObject().put("id", mode).put("name", "Profile " + mode)
+                    .put("protocol", "AmneziaWG 2.0").put("config", ConnectionServiceTest.profile().config)
+                    .put("previousConfig", "original").put("mode", mode)
+                    .put("packages", new JSONArray().put("org.example.old")));
+        }
+        byte[] plain = new JSONObject().put("version", 1).put("profiles", array).toString().getBytes(StandardCharsets.UTF_8);
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.ENCRYPT_MODE, TEST_KEY); cipher.updateAAD(MAGIC);
+        ByteArrayOutputStream data = new ByteArrayOutputStream();
+        data.write(MAGIC); data.write(12); data.write(cipher.getIV()); data.write(cipher.doFinal(plain));
+        File file = new File(context.getNoBackupFilesDir(), "profiles.enc");
+        Files.write(file.toPath(), data.toByteArray());
+        store.setSelectedId(Profile.EXCEPT_SELECTED);
+        ConnectionPreferences prefs = new ConnectionPreferences(context);
+        prefs.setExternalControl(true); prefs.setAutoReconnect(false); prefs.request(Profile.EXCEPT_SELECTED);
+        List<Profile> profiles = store.load();
+        assertArrayEquals(data.toByteArray(), Files.readAllBytes(file.toPath()));
+        assertEquals(3, profiles.size());
+        assertTrue(profiles.get(0).directPackages.isEmpty());
+        assertTrue(profiles.get(1).vpnPackages.isEmpty());
+        assertEquals(1, profiles.get(0).vpnPackages.size());
+        assertEquals(1, profiles.get(1).directPackages.size());
+        Profile all = profiles.get(2);
+        assertTrue(all.packages().isEmpty());
+        assertEquals(all.directPackages, all.vpnPackages);
+        all.directPackages.clear();
+        assertEquals(1, all.vpnPackages.size());
+        Profile first = profiles.get(0);
+        first.mode = Profile.EXCEPT_SELECTED;
+        first.packages().add("org.example.new");
+        store.save(profiles);
+        List<Profile> updated = store.load();
+        Profile saved = updated.get(0);
+        assertEquals("original", saved.previousConfig);
+        assertEquals(Profile.EXCEPT_SELECTED, saved.mode);
+        assertEquals(java.util.Collections.singleton("org.example.new"), saved.packages());
+        assertEquals(saved.packages(), ConfigPolicy.build(saved, saved.packages()).getInterface().getExcludedApplications());
+        saved.mode = Profile.ONLY_SELECTED;
+        assertEquals(java.util.Collections.singleton("org.example.old"), saved.packages());
+        assertEquals(saved.packages(), ConfigPolicy.build(saved, saved.packages()).getInterface().getIncludedApplications());
+        saved.mode = Profile.ALL;
+        store.save(updated);
+        Profile afterAll = store.load().get(0);
+        assertEquals(saved.vpnPackages, afterAll.vpnPackages);
+        assertEquals(saved.directPackages, afterAll.directPackages);
+        assertTrue(afterAll.packages().isEmpty());
+        assertEquals(Profile.EXCEPT_SELECTED, store.getSelectedId());
+        assertTrue(prefs.wanted()); assertTrue(prefs.externalControl()); assertFalse(prefs.autoReconnect());
     }
     @Test public void corruptedStorageIsNotOverwrittenOnRead() throws Exception {
         Context context = RuntimeEnvironment.getApplication(); File target = new File(context.getNoBackupFilesDir(), "profiles.enc");

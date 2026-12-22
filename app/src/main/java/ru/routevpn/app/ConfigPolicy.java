@@ -28,12 +28,12 @@ public final class ConfigPolicy {
         profile.protocol = inferProtocol(parsed.getInterface());
         if (!parsed.getInterface().getIncludedApplications().isEmpty()) {
             profile.mode = Profile.ONLY_SELECTED;
-            profile.packages.addAll(parsed.getInterface().getIncludedApplications());
+            profile.packages().addAll(parsed.getInterface().getIncludedApplications());
         } else if (!parsed.getInterface().getExcludedApplications().isEmpty()) {
             profile.mode = Profile.EXCEPT_SELECTED;
-            profile.packages.addAll(parsed.getInterface().getExcludedApplications());
+            profile.packages().addAll(parsed.getInterface().getExcludedApplications());
         }
-        validatePackageNames(profile.packages);
+        validatePackageNames(profile.packages());
         return profile;
     }
 
@@ -53,8 +53,7 @@ public final class ConfigPolicy {
                 && !Profile.EXCEPT_SELECTED.equals(profile.mode)) {
             throw invalid("Выберите режим маршрутизации приложений.");
         }
-        Set<String> chosen = profile.packages == null
-                ? Collections.emptySet() : new LinkedHashSet<>(profile.packages);
+        Set<String> chosen = new LinkedHashSet<>(profile.packages());
         validatePackageNames(chosen);
         if (!Profile.ALL.equals(profile.mode)) {
             if (Profile.ONLY_SELECTED.equals(profile.mode) && chosen.isEmpty()) {

@@ -38,15 +38,15 @@ public final class ConfigPolicyTest {
                 + "MaxHandshakeAttempts = 10-20\nRandomTrailers = true\nDisableCookies = false\n";
         Profile profile = ConfigPolicy.parseImported("3.1", BASE + extension + PEER);
         profile.mode = Profile.ONLY_SELECTED;
-        profile.packages.add("org.example.browser");
-        Config built = ConfigPolicy.build(profile, profile.packages);
+        profile.packages().add("org.example.browser");
+        Config built = ConfigPolicy.build(profile, profile.packages());
         assertEquals("AmneziaWG 3.1", profile.protocol);
         assertEquals(KEY, built.getInterface().getHeaderProtectionKey().get().toBase64());
         assertEquals("32-128", built.getInterface().getContentPaddingAddition().get());
         assertEquals("true", built.getInterface().getRandomTrailers().get());
         assertEquals("false", built.getInterface().getDisableCookies().get());
         assertEquals("10-20", built.getInterface().getMaxHandshakeAttempts().get());
-        assertEquals(profile.packages, built.getInterface().getIncludedApplications());
+        assertEquals(profile.packages(), built.getInterface().getIncludedApplications());
         assertTrue(built.getInterface().getExcludedApplications().isEmpty());
         assertEquals(BASE + extension + PEER, profile.config);
         String nativeConfig = built.toAwgUserspaceString();
@@ -79,12 +79,13 @@ public final class ConfigPolicyTest {
         Profile profile = ConfigPolicy.parseImported("import", BASE
                 + "IncludedApplications = org.example.old\n" + PEER);
         assertEquals(Profile.ONLY_SELECTED, profile.mode);
-        assertTrue(profile.packages.contains("org.example.old"));
+        assertTrue(profile.packages().contains("org.example.old"));
         profile.mode = Profile.EXCEPT_SELECTED;
-        profile.packages = new LinkedHashSet<>(Arrays.asList("org.example.bank", "android"));
-        Config built = ConfigPolicy.build(profile, profile.packages);
+        assertTrue(profile.packages().isEmpty());
+        profile.packages().addAll(Arrays.asList("org.example.bank", "android"));
+        Config built = ConfigPolicy.build(profile, profile.packages());
         assertTrue(built.getInterface().getIncludedApplications().isEmpty());
-        assertEquals(profile.packages, built.getInterface().getExcludedApplications());
+        assertEquals(profile.packages(), built.getInterface().getExcludedApplications());
         profile.mode = Profile.ALL;
         built = ConfigPolicy.build(profile, Collections.emptySet());
         assertTrue(built.getInterface().getIncludedApplications().isEmpty());
@@ -96,32 +97,32 @@ public final class ConfigPolicyTest {
         profile.mode = Profile.ONLY_SELECTED;
         assertRejected(() -> ConfigPolicy.build(profile, Collections.emptySet()));
         assertRejected(() -> ConfigPolicy.buildForConnection(profile, Collections.emptySet(), "ru.routevpn.app"));
-        profile.packages.add("org.example.removed");
+        profile.packages().add("org.example.removed");
         assertRejected(() -> ConfigPolicy.build(profile, Collections.emptySet()));
         assertRejected(() -> ConfigPolicy.buildForConnection(profile, Collections.emptySet(), "ru.routevpn.app"));
     }
 
     @Test public void runtimeControllerTrafficIsAllowedWithoutChangingSavedAllowListOrConfig() {
         Profile profile = ConfigPolicy.parseImported("test", BASE + PEER);
-        profile.mode = Profile.ONLY_SELECTED; profile.packages.add("org.example.browser");
-        profile.packages.add("org.example.removed");
+        profile.mode = Profile.ONLY_SELECTED; profile.packages().add("org.example.browser");
+        profile.packages().add("org.example.removed");
         Config runtime = ConfigPolicy.buildForConnection(profile, Collections.singleton("org.example.browser"), "ru.routevpn.app");
         assertEquals(new LinkedHashSet<>(Arrays.asList("org.example.browser", "ru.routevpn.app")), runtime.getInterface().getIncludedApplications());
-        assertEquals(new LinkedHashSet<>(Arrays.asList("org.example.browser", "org.example.removed")), profile.packages);
+        assertEquals(new LinkedHashSet<>(Arrays.asList("org.example.browser", "org.example.removed")), profile.packages());
         assertEquals(BASE + PEER, profile.config);
         assertEquals("22-30", runtime.getPeers().get(0).getPersistentKeepalive().get());
         assertEquals("100-120", runtime.getInterface().getInitPacketMagicHeader().get());
     }
     @Test public void runtimeDisallowListKeepsOnlyAvailableApps() {
         Profile profile = ConfigPolicy.parseImported("test", BASE + PEER);
-        profile.mode = Profile.EXCEPT_SELECTED; profile.packages.add("ru.routevpn.app");
-        profile.packages.add("org.example.removed");
+        profile.mode = Profile.EXCEPT_SELECTED; profile.packages().add("ru.routevpn.app");
+        profile.packages().add("org.example.removed");
         Config runtime = ConfigPolicy.buildForConnection(profile, Collections.singleton("ru.routevpn.app"), "ru.routevpn.app");
         assertEquals(Collections.singleton("ru.routevpn.app"), runtime.getInterface().getExcludedApplications());
         assertTrue(runtime.getInterface().getIncludedApplications().isEmpty());
-        assertEquals(new LinkedHashSet<>(Arrays.asList("ru.routevpn.app", "org.example.removed")), profile.packages);
+        assertEquals(new LinkedHashSet<>(Arrays.asList("ru.routevpn.app", "org.example.removed")), profile.packages());
 
-        profile.packages.remove("ru.routevpn.app");
+        profile.packages().remove("ru.routevpn.app");
         runtime = ConfigPolicy.buildForConnection(profile, Collections.singleton("ru.routevpn.app"), "ru.routevpn.app");
         assertTrue(runtime.getInterface().getIncludedApplications().isEmpty());
         assertTrue(runtime.getInterface().getExcludedApplications().isEmpty());
@@ -147,10 +148,10 @@ public final class ConfigPolicyTest {
 
     @Test public void copiesDoNotMutateOriginalSelections() {
         Profile original = ConfigPolicy.parseImported("test", BASE + PEER);
-        original.packages.add("org.example.a");
+        original.mode = Profile.ONLY_SELECTED; original.packages().add("org.example.a");
         Profile copy = original.copy();
-        copy.packages.clear();
-        assertEquals(1, original.packages.size());
+        copy.packages().clear();
+        assertEquals(1, original.packages().size());
         assertEquals(original.id, copy.id);
     }
 

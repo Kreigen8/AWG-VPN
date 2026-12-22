@@ -45,7 +45,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicLong;
 
-/** Serialized connection owner using the official backend and network-change DOWN/UP flow. */
+/** Serialized connection owner with network handover and bounded, verified recovery. */
 public class RouteVpnService extends Service {
     public static final String ACTION_CONNECT = "ru.routevpn.app.CONNECT";
     public static final String ACTION_DISCONNECT = "ru.routevpn.app.DISCONNECT";
@@ -58,8 +58,12 @@ public class RouteVpnService extends Service {
     private static final int NOTIFICATION_ID = 7;
     public static final class State {
         public final String phase, id, message;
-        public final long rx, tx, handshake;
+        public final long rx, tx, handshake, down, up;
         State(String phase, String id, String message, long rx, long tx, long handshake) {
+            this(phase, id, message, rx, tx, handshake, 0, 0);
+        }
+        State(String phase, String id, String message, long rx, long tx, long handshake, long down, long up) {
+            this.down = down; this.up = up;
             this.phase = phase; this.id = id; this.message = message;
             this.rx = rx; this.tx = tx; this.handshake = handshake;
         }
@@ -88,6 +92,8 @@ public class RouteVpnService extends Service {
     private final ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor();
     private final ExecutorService probeWorker = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
+    private final TrafficRate traffic = new TrafficRate();
+    private boolean serverAnswered, settlingNetwork;
     private final TunnelWatchdog watchdog = new TunnelWatchdog();
     private final AtomicLong transportGeneration = new AtomicLong();
     private final ArrayDeque<String> events = new ArrayDeque<>();
@@ -100,7 +106,7 @@ public class RouteVpnService extends Service {
         @Override public void onReceive(Context context, Intent intent) {
             if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {
                 cancelHealthProbe();
-                submitWorker(() -> watchdog.paused());
+                submitWorker(() -> { watchdog.paused(); traffic.reset(); });
             } else if (screenInteractive()) {
                 recordEvent("device_awake");
                 requestHealthCheck(false);
@@ -131,6 +137,7 @@ public class RouteVpnService extends Service {
             // Deliberate DOWN during a rebuild is not Android revoking VPN permission.
             if (state == Tunnel.State.DOWN && !rebuilding && !stopping && !destroying) {
                 desired = false; stopping = true; preferences.clearRequest();
+                recordEvent("system_disconnect");
                 publish("DISCONNECTING", "VPN отключён системой", 0, 0, 0);
                 main.post(RouteVpnService.this::stopSelf);
             }
@@ -146,6 +153,7 @@ public class RouteVpnService extends Service {
         networkMonitor = new UnderlyingNetworkMonitor(this, this::onUnderlyingNetworkChanged);
         try { networkMonitor.start(); } catch (RuntimeException ignored) { }
         IntentFilter wakes = new IntentFilter(Intent.ACTION_SCREEN_ON);
+        wakes.addAction(Intent.ACTION_SCREEN_OFF);
         wakes.addAction(Intent.ACTION_USER_PRESENT);
         wakes.addAction(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED);
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(wakeReceiver, wakes, Context.RECEIVER_NOT_EXPORTED);
@@ -206,6 +214,7 @@ public class RouteVpnService extends Service {
         try { preferences.request(id); }
         catch (RuntimeException failed) { failPermanently("Не удалось сохранить состояние подключения."); return START_NOT_STICKY; }
         publish("CONNECTING", "Подключение…", 0, 0, 0);
+        if (!external) recordEvent(ACTION_RESTORE.equals(action) ? "restore" : "manual_connect");
         worker.execute(() -> connect(false));
         return preferences.autoReconnect() ? START_STICKY : START_NOT_STICKY;
     }
@@ -277,7 +286,7 @@ public class RouteVpnService extends Service {
         try {
             cancelHealthProbe();
             routingMode = profile.mode;
-            selectedPackageCount = profile.packages == null ? 0 : profile.packages.size();
+            selectedPackageCount = profile.packages().size();
             peerCount = config.getPeers().size(); dnsCount = config.getInterface().getDnsServers().size();
             runtimeMtu = config.getInterface().getMtu().orElse(1280);
             keepaliveConfigured = config.getPeers().stream().anyMatch(peer -> peer.getPersistentKeepalive().isPresent());
@@ -295,6 +304,7 @@ public class RouteVpnService extends Service {
             backend.setState(tunnel, Tunnel.State.UP, config);
             startedAt = elapsedTime(); failures = 0;
             everStartedTunnel = true;
+            traffic.reset(); serverAnswered = false; settlingNetwork = false;
             watchdog.started(startedAt); lastProbeResult = "NOT_RUN";
             recordEvent("tunnel_up");
             if (!desired || stopping || destroying) { tearDown(); return; }
@@ -306,29 +316,49 @@ public class RouteVpnService extends Service {
             else retry("Не удалось связаться с VPN. Повторяем подключение…");
         }
     }
-    /** Debounce avoids restarting twice while a network is being validated. */
+    /** Keep a working TUN through handover. Never count failures across different networks. */
     protected void onUnderlyingNetworkChanged(Network network) {
         boolean initialNetwork = observedNetwork == null && !everStartedTunnel;
         observedNetwork = network;
         networkMissing = network == null;
-        cancelHealthProbe(); recordEvent(network == null ? "physical_network_lost" : "physical_network_changed");
-        if (!desired || stopping || destroying || !preferences.autoReconnect()) return;
-        worker.execute(() -> {
-            if (!desired || stopping || destroying) return;
-            if (network != null && initialNetwork) return;
+        cancelHealthProbe();
+        if (!desired || stopping || destroying) return;
+        recordEvent(network == null ? "physical_network_lost" : networkMonitor.transportEvent(network));
+        submitWorker(() -> {
+            if (!desired || stopping || destroying || observedNetwork != network) return;
+            watchdog.stopChecking(); traffic.reset(); settlingNetwork = false;
+            lastProbeResult = "NOT_RUN";
+            if (!preferences.autoReconnect()) return;
+            if (network != null && initialNetwork && reconnect == null) return;
             cancelReconnect();
             if (network == null) {
                 publish("CONNECTING", "Сеть недоступна. Ждём подключения…", latest.rx, latest.tx, latest.handshake);
-            } else {
-                publish("CONNECTING", "Сеть изменилась. Восстанавливаем VPN…", latest.rx, latest.tx, 0);
-                reconnect = worker.schedule(() -> { if (preferences.autoReconnect()) connect(true); }, 750, TimeUnit.MILLISECONDS);
+                return;
             }
+            settlingNetwork = true;
+            reconnect = worker.schedule(() -> {
+                settlingNetwork = false;
+                if (!desired || stopping || destroying || observedNetwork != network || !preferences.autoReconnect()) return;
+                try {
+                    if (backend == null || backend.getState(tunnel) != Tunnel.State.UP) {
+                        connect(true);
+                        return;
+                    }
+                } catch (Exception unavailable) {
+                    retry("Не удалось проверить состояние VPN. Повторяем подключение…");
+                    return;
+                }
+                recordEvent("path_check");
+                watchdog.networkChanged(elapsedTime());
+                refreshStatistics();
+            }, 750, TimeUnit.MILLISECONDS);
         });
     }
     static long retryDelaySeconds(int attempt) { return Math.min(60, 2L << Math.min(5, Math.max(0, attempt))); }
     private void retry(String message) {
         if (!desired || stopping || destroying) return;
         if (!preferences.autoReconnect()) { failPermanently(message); return; }
+        recordEvent("startup_retry");
         long delay = retryDelaySeconds(failures++);
         publish("CONNECTING", message, latest.rx, latest.tx, 0);
         cancelReconnect();
@@ -336,13 +366,16 @@ public class RouteVpnService extends Service {
     }
     private void cancelReconnect() { if (reconnect != null) reconnect.cancel(false); reconnect = null; }
     private void failPermanently(String message) {
+        recordEvent("connection_error");
         desired = false; stopping = true; terminalError = message; preferences.clearRequest();
         publish("DISCONNECTING", "Завершение подключения…", 0, 0, 0);
         main.post(this::stopSelf);
     }
     private void refreshStatistics() {
         if (!desired || backend == null || destroying || stopping) return;
-        if (networkMissing && preferences.autoReconnect()) return;
+        boolean automatic = preferences.autoReconnect();
+        if (settlingNetwork || (networkMissing && automatic)) return;
+        if (!automatic && (watchdog.checkingPath() || watchdog.failedProbes() > 0)) watchdog.stopChecking();
         try {
             if (backend.getState(tunnel) != Tunnel.State.UP) return;
             Statistics statistics = backend.getStatistics(tunnel);
@@ -351,17 +384,26 @@ public class RouteVpnService extends Service {
                 Statistics.PeerStats value = statistics.peer(peer);
                 if (value != null) handshake = Math.max(handshake, value.latestHandshakeEpochMillis() / 1000);
             }
-            watchdog.observe(elapsedTime(), statistics.totalRx(), handshake);
+            long now = elapsedTime(), rx = statistics.totalRx(), tx = statistics.totalTx();
+            traffic.sample(now, rx, tx);
+            boolean checking = watchdog.checkingPath() || watchdog.failedProbes() > 0;
+            watchdog.observe(now, rx, handshake);
+            if (!serverAnswered && handshake > 0) {
+                serverAnswered = true; recordEvent("first_handshake");
+            } else if (checking && !watchdog.checkingPath() && watchdog.failedProbes() == 0) {
+                recordEvent("traffic_resumed");
+            }
             String message;
             if (handshake > 0) {
                 long age = Math.max(0, System.currentTimeMillis() / 1000 - handshake);
-                message = age < 180 ? "VPN подключён" : "Туннель активен · ответ сервера " + age / 60 + " мин назад";
+                message = age < 180 ? "VPN подключён" : "Туннель активен · последнее рукопожатие " + age / 60 + " мин назад";
             } else if (elapsedTime() - startedAt > 25000) message = "Нет ответа сервера. Проверяем связь…";
             else message = "Ожидаем ответ сервера…";
-            if (watchdog.failedProbes() > 0) message = "Проверяем связь внутри VPN…";
+            if (watchdog.checkingPath()) message = "Проверяем связь в новой сети…";
+            if (watchdog.failedProbes() > 0) message = "DNS внутри VPN не отвечает. Неудачных проверок подряд — " + watchdog.failedProbes();
             // A stale idle handshake never restarts the tunnel; only repeated bound-probe failures do.
-            publish(handshake > 0 && watchdog.failedProbes() == 0 ? "CONNECTED" : "CONNECTING", message,
-                    statistics.totalRx(), statistics.totalTx(), Math.max(0, handshake));
+            publish(handshake > 0 && watchdog.failedProbes() == 0 && !watchdog.checkingPath()
+                    ? "CONNECTED" : "CONNECTING", message, rx, tx, Math.max(0, handshake), traffic.down, traffic.up);
             startHealthProbe(false);
         } catch (Exception ignored) { }
     }
@@ -372,16 +414,23 @@ public class RouteVpnService extends Service {
         final Network physical = observedNetwork;
         final long generation = transportGeneration.get();
         if (!desired || stopping || destroying || networkMissing || physical == null
-                || backend == null || activeProbe != null) return;
+                || backend == null || settlingNetwork || activeProbe != null) return;
         if (!diagnostic && (!preferences.autoReconnect() || !watchdog.shouldProbe(elapsedTime(), screenInteractive()))) return;
         final Network vpn;
         try {
             if (backend.getState(tunnel) != Tunnel.State.UP) return;
             vpn = ownVpnNetwork();
-        } catch (Exception unavailable) { return; }
+        } catch (Exception unavailable) {
+            if (!"UNAVAILABLE_NO_OWN_VPN".equals(lastProbeResult)) recordEvent("UNAVAILABLE_NO_OWN_VPN");
+            lastProbeResult = "UNAVAILABLE_NO_OWN_VPN";
+            watchdog.complete(TunnelWatchdog.Result.UNAVAILABLE, elapsedTime(), watchdog.beginProbe(elapsedTime()));
+            return;
+        }
         long sequence = watchdog.beginProbe(elapsedTime());
         if (vpn == null || healthDns.isEmpty()) {
-            lastProbeResult = vpn == null ? "UNAVAILABLE_NO_OWN_VPN" : "UNAVAILABLE_NO_ROUTED_DNS";
+            String reason = vpn == null ? "UNAVAILABLE_NO_OWN_VPN" : "UNAVAILABLE_NO_ROUTED_DNS";
+            if (!reason.equals(lastProbeResult)) recordEvent(reason);
+            lastProbeResult = reason;
             watchdog.complete(TunnelWatchdog.Result.UNAVAILABLE, elapsedTime(), sequence); return;
         }
         DnsHealthProbe probe = new DnsHealthProbe(healthDns, vpn::bindSocket);
@@ -393,15 +442,26 @@ public class RouteVpnService extends Service {
             final TunnelWatchdog.Result result = outcome;
             submitWorker(() -> {
                 if (activeProbe != probe) return;
+                if (!diagnostic && !preferences.autoReconnect()) {
+                    activeProbe = null; probeFuture = null; watchdog.stopChecking();
+                    return;
+                }
                 if (!desired || stopping || destroying || generation != transportGeneration.get()
                         || networkMissing || !physical.equals(observedNetwork)) {
                     activeProbe = null; probeFuture = null; return;
                 }
                 refreshStatistics();
+                if (activeProbe != probe || generation != transportGeneration.get()) return;
                 activeProbe = null; probeFuture = null;
-                lastProbeResult = result.name(); recordEvent("bound_dns_probe_" + result.name());
+                boolean checking = watchdog.checkingPath() || watchdog.failedProbes() > 0;
                 boolean recover = watchdog.complete(result, elapsedTime(), sequence);
-                if (recover && preferences.autoReconnect() && (diagnostic || screenInteractive())) {
+                if (checking || diagnostic || result == TunnelWatchdog.Result.FAILURE || !result.name().equals(lastProbeResult)) {
+                    recordEvent("bound_dns_probe_" + result.name());
+                }
+                lastProbeResult = result.name();
+                if (!recover && watchdog.failedProbes() >= TunnelWatchdog.FAILURE_LIMIT) recordEvent("watchdog_limited");
+                if (recover && preferences.autoReconnect() && generation == transportGeneration.get()
+                        && !networkMissing && (diagnostic || screenInteractive())) {
                     watchdog.restarting(elapsedTime()); recordEvent("watchdog_reconnect");
                     publish("CONNECTING", "VPN не отвечает. Восстанавливаем соединение…", latest.rx, latest.tx, 0);
                     connect(true);
@@ -420,6 +480,7 @@ public class RouteVpnService extends Service {
         Future<?> future = probeFuture; probeFuture = null; if (future != null) future.cancel(true);
     }
     private void recordEvent(String kind) {
+        try { ConnectionHistory.add(this, kind); } catch (RuntimeException unavailable) { /* Diagnostics are optional. */ }
         synchronized (events) {
             events.addLast(elapsedTime() / 1000 + "s " + kind);
             while (events.size() > 40) events.removeFirst();
@@ -432,9 +493,12 @@ public class RouteVpnService extends Service {
         finally { rebuilding = false; }
     }
     private void publish(String phase, String message, long rx, long tx, long handshake) {
+        publish(phase, message, rx, tx, handshake, 0, 0);
+    }
+    private void publish(String phase, String message, long rx, long tx, long handshake, long down, long up) {
         synchronized (STATE_LOCK) {
             if (currentOwner != this || destroying) return;
-            latest = new State(phase, activeId, message, rx, tx, handshake);
+            latest = new State(phase, activeId, message, rx, tx, handshake, down, up);
         }
         VpnTileService.refresh(this);
         if (desired && !message.equals(notificationText)) {
@@ -490,6 +554,7 @@ public class RouteVpnService extends Service {
         writer.println("phase=" + state.phase + " wanted=" + desired + " autoReconnect=" + preferences.autoReconnect());
         writer.println("stopping=" + stopping + " destroying=" + destroying + " rebuilding=" + rebuilding);
         writer.println("networkMissing=" + networkMissing + " physicalNetwork=" + (observedNetwork == null ? "none" : observedNetwork.getNetworkHandle()));
+        writer.println("downBytesPerSecond=" + state.down + " upBytesPerSecond=" + state.up);
         writer.println("rxBytes=" + state.rx + " txBytes=" + state.tx);
         writer.println("handshakeAgeSeconds=" + (state.handshake <= 0 ? -1 : Math.max(0, System.currentTimeMillis() / 1000 - state.handshake)));
         writer.println("tunnelAgeSeconds=" + (startedAt <= 0 ? -1 : (elapsedTime() - startedAt) / 1000));

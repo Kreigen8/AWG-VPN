@@ -1,4 +1,4 @@
-# Tunnel recovery in 0.2.2
+# Tunnel recovery in 0.3.0
 
 ## Problem and scope
 
@@ -7,7 +7,7 @@ The previous connection owner rebuilt a tunnel on physical-network changes and s
 - https://github.com/amnezia-vpn/amnezia-client/issues/3255
 - https://github.com/amnezia-vpn/amnezia-client/issues/3304
 
-Those reports establish that this symptom exists; they do not prove the native root cause on every affected device. The official native binaries and all AWG server parameters remain unchanged in this release. This is recovery in the Android application layer.
+The cause on a given phone can vary. Version 0.3.0 builds [the updated engine](../vendor/PROVENANCE.md) with suspend-aware timers and retains application-level recovery. Server and profile parameters are preserved.
 
 ## Recovery policy
 
@@ -23,11 +23,11 @@ Those reports establish that this symptom exists; they do not prove the native r
 
 In allowlist mode, the validated runtime config also allows the AWG VPN package itself so its control socket can use the tunnel. This does not change the saved profile, user application selection or any other app's routing. An explicit disallow rule for the controller remains authoritative, in which case binding may be unavailable.
 
-Android 10 keeps the existing passive restoration behavior. Active bound probes require Android 11 or newer to verify VPN ownership using the public owner-UID API. Configs with no suitable DNS retain network-change restoration; no probe target is invented for them.
+Android 10 keeps the existing passive restoration behavior. Active bound probes require Android 11 or newer to verify VPN ownership using the public owner-UID API. When no routed DNS or usable VPN binding is available the app retains the tunnel, reports the limitation and still retries a failed startup. It does not invent a probe destination.
 
 ## Physical network monitoring
 
-Callback notifications are the source of truth. The monitor no longer seeds unobserved alternative networks from getAllNetworks, which can leave stale alternatives in a best-matching subscription. Relevant address, route, interface and DNS changes trigger restoration even when the Network identifier is unchanged. An initial physical-network callback does not unnecessarily recreate a tunnel being started on that network.
+Callback notifications are the source of truth. The monitor no longer seeds unobserved alternative networks from getAllNetworks, which can leave stale alternatives in a best-matching subscription. After a network, address, route, interface or DNS change the service discards pending probes and waits 750 ms for the network to settle. An UP tunnel stays active. When automatic restoration is on, a fresh reply resolves the check, otherwise an interactive device can probe immediately. A missing tunnel can retry startup. A missing physical network pauses checks. An initial physical-network callback does not recreate a tunnel being started on that network.
 
 ## Diagnostics and data preservation
 
@@ -40,7 +40,7 @@ adb shell dumpsys activity service ru.routevpn.app/.RouteVpnService --probe
 
 The second command explicitly requests a probe even while the screen is off. If automatic recovery is enabled, confirmed failures can trigger its normal bounded recovery policy.
 
-The summary contains phase, aggregate RX/TX counters, handshake age, routing mode, counts, MTU, boolean flags and a bounded in-memory event list. It never contains profile names or IDs, keys, config text, DNS addresses, endpoint addresses, application names or browsing domains. It is not an exported app API and writes no log files. This also allows troubleshooting on devices whose vendor logcat output is encrypted.
+The summary contains phase, receive and transmit rates, aggregate RX/TX counters, handshake age, routing mode, counts, MTU, boolean flags and a bounded in-memory event list. It never contains profile names or IDs, keys, config text, DNS addresses, endpoint addresses, application names or browsing domains. In addition, the app keeps up to 80 recent timestamped event codes in private preferences with backup disabled. The user can view and clear them in the connection settings. Only fixed labels are accepted. Rates use elapsed realtime and reset on counter rollback, long gaps, screen off and handover.
 
 Package ID, release certificate, encrypted profile format, Keystore alias, selected-profile preferences and routing preferences remain unchanged. APK installation uses replacement, never uninstall or clear-data. Device diagnostics stay in ignored local cache and are not included in source or release archives.
 
@@ -48,4 +48,4 @@ Package ID, release certificate, encrypted profile format, Keystore alias, selec
 
 Pure policy tests cover spacing, startup grace, sleep, traffic overriding a timeout, unavailable binding, cooldown and retry budgets. UDP loopback tests cover the real query codec, mismatched reply rejection, socket timeout, cancellation and no-send-on-bind-denial; loopback does not model Android VPN routing. Service tests use an explicit fake backend and fake probe transport to verify recovery, cancellation, disabled restoration and secret-free dumps. Network-monitor tests cover callback ownership and same-network address changes on API 29 and 35.
 
-An Honor Magic 8 Pro running Android 17 was used for signed in-place APK installation, restoration of existing profiles/routing and successful explicit VPN-bound DNS probes. Live RX/TX and handshakes continued after installation. This is a short device check, not a multi-day stability result or a reproduction of the original native stall. Forced device-wide idle, root access and global power-policy changes were not used.
+For the earlier 0.2.2 release an Honor Magic 8 Pro running Android 17 was used for signed in-place APK installation, restoration of existing profiles/routing and successful explicit VPN-bound DNS probes. Live RX/TX and handshakes continued after installation. This is a short device check, not a multi-day stability result or a reproduction of the original native stall. Forced device-wide idle, root access and global power-policy changes were not used.

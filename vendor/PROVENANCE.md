@@ -12,29 +12,15 @@ https://github.com/amnezia-vpn/amneziawg-android/tree/v3.1.20260814
 - Two stale upstream test fixtures were corrected without changing production engine behavior: the invalid-integer test now uses `ListenPort = 0L` because v3 accepts persistent keepalive strings; the syntax-error test now omits `=` because an empty endpoint correctly produces an invalid-value error.
 - Local production lifecycle patch: `GoBackend.VpnService.onDestroy()` calls `owner.stopStatusJob()` before tunnel cleanup so Android VPN revocation also stops the handshake polling thread.
 
-The `libwg-go.so` files are extracted unchanged from the official signed release APK:
-https://github.com/amnezia-vpn/amneziawg-android/releases/download/v3.1.20260814/AmneziaWG-3.1.202060814.apk
-
-Release page: https://github.com/amnezia-vpn/amneziawg-android/releases/tag/v3.1.20260814
-
-The APK SHA-256 was checked against the GitHub release asset digest before extraction:
-`74f109a948f012e8b90b4055e98bb9bee77bbb8e5d0fe7d5a057dd9698009697`
+The native bridge is built from `tunnel/tools/libwg-go/` by `scripts/build-engine.sh` on Linux with the Android NDK. [Build 51062028285](https://github.com/Kreigen8/AWG-VPN/actions/runs/51062028285) used commit `9ad5feb7b5acaa03e4872886abca707f11f9208c`. The Makefile and Go module files follow [upstream Android](https://github.com/amnezia-vpn/amneziawg-android/tree/2323d14f1ce3d6bca9129e22d93701636b0250d6/tunnel/tools/libwg-go). Go 1.25.0 is checksum-pinned and patched to use CLOCK_BOOTTIME, with automatic toolchain switching disabled. A local mutex serializes JNI access to the tunnel handle map during polling and shutdown. The Android package path is ru.routevpn.app.
 
 | ABI | libwg-go.so SHA-256 |
 | --- | --- |
-| arm64-v8a | `8bd1d044fcf1828924981bb8b1d66571b884c16d2d779de603d5b359d6ed4416` |
-| armeabi-v7a | `f0f7e76889b4fd19c5f58eb940ece4424aeb1d754426f421c2e8d38472722045` |
-| x86 | `14d137cb95139fae1461ff75215f6dbf2203830d03a6c2d09d0830be0e59ab86` |
-| x86_64 | `05dd7e0df77dda53d070848d8f1b176578629ff0ed0eacbe36f451239637ad7d` |
+| arm64-v8a | `5070fc8493fea61891a572ad195798369a13b54e0218ec8136edb19e642b5754` |
+| armeabi-v7a | `2cd7ef4f52b0e03b9e7352ab955af65f9c3cf71f0b30ebf54e4a81c66ddfba01` |
+| x86 | `2618b3dc9dce89bc00159214a270982a0cd843e0e6e04e053187f70421d4de8e` |
+| x86_64 | `0a8f36409d2404e141e466b0a1bd2f1895b5ae7fe98e8f69c7e303341fd7b26a` |
 
 The JNI bridge retains the original `org.amnezia.awg.GoBackend` Java package and method names, required by these native files. Only the userspace VPN engine is packaged; root-only command line executables are not bundled or used.
 
-The upstream native `go.mod` pins `github.com/amnezia-vpn/amneziawg-go/v3` to `v3.1.20260814`, `golang.org/x/sys` to `v0.36.0`, `golang.org/x/crypto` to `v0.42.0`, and `golang.org/x/net` to `v0.44.0`. Upstream Go sources are MIT licensed; Go and the included x libraries use BSD-style licenses. Corresponding notices are in `licenses/`. Windows-only wintun is not linked into Android binaries.
-
-The native binaries have not been rebuilt locally. Their functional provenance is the signed upstream release, not a claim of independently reproduced native builds. The complete native build wrapper remains under `tunnel/tools/libwg-go/`; a suitable Linux/macOS Android NDK/Go toolchain is required for rebuilding it.
-
-Other runtime libraries in 0.1.2: AndroidX CameraX 1.5.3 (Camera2, Lifecycle, View and their transitive modules), Activity 1.10.1, Core 1.15.0, annotation, collection and their AndroidX dependencies (Apache-2.0), Kotlin standard library aligned with BOM 2.0.21 (Apache-2.0), desugar JDK libraries 2.1.5 (Apache-2.0), ZXing core 3.5.3 (Apache-2.0), and Guava ListenableFuture 1.0 (Apache-2.0). JourneyApps is no longer a runtime dependency; its license is retained as a historical notice for earlier source versions. JSR305 is compile-only; JUnit, JSON and Robolectric 4.16.1 are test-only. Dependency versions are declared in Gradle files.
-
-CameraX 1.5.3 was selected for its newer-device fixes, including the Android 17 dynamic-range crash fix introduced in 1.5.2. Official release notes: https://developer.android.com/jetpack/androidx/releases/camera . Its camera-core/camera2/lifecycle/view AAR metadata requires compile SDK 35 and AGP 8.6.0, compatible with this project's SDK 35 and AGP 8.9.2. CameraX includes `libimage_processing_util_jni.so` and `libsurface_util_jni.so` for each supported ABI; these are provided by Google Maven and use 16 KiB ELF segment alignment. CameraX's Apache license and the BSD-style libyuv license are included in `licenses/camerax-LICENSE.txt` and `licenses/libyuv-LICENSE.txt`.
-
-Connection application-layer study for version 0.2.0: official master commit ff15093bf3856fea0947923474870b86efb682f0 (2026-11-02). The current GoBackend source was compared with the bundled version: the only difference remains the two-line status-job cleanup documented above. Native binaries are unchanged. New restoration, network monitoring and Quick Settings code adapts the upstream connection flow for encrypted single-profile storage; details and source references are in docs/UPSTREAM-CONNECTION.md.
+The upstream native `go.mod` pins `github.com/amnezia-vpn/amneziawg-go/v3` to `v3.1.20261221`, `golang.org/x/sys` to `v0.36.0`, `golang.org/x/crypto` to `v0.42.0`, and `golang.org/x/net` to `v0.44.0`. Upstream Go sources are MIT licensed; Go and the included x libraries use BSD-style licenses. Corresponding notices are in `licenses/`. Windows-only wintun is not linked into Android binaries.

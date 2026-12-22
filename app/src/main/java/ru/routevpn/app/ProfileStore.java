@@ -79,10 +79,14 @@ public class ProfileStore {
                     profile.config = value.getString("config");
                     profile.previousConfig = value.optString("previousConfig", "");
                     profile.mode = value.getString("mode");
-                    JSONArray packages = value.getJSONArray("packages");
-                    if (packages.length() > ConfigPolicy.MAX_PACKAGES) throw new IllegalStateException();
-                    for (int j = 0; j < packages.length(); j++) {
-                        profile.packages.add(packages.getString(j));
+                    if (value.has("vpnPackages") || value.has("directPackages")) {
+                        readPackages(value.getJSONArray("vpnPackages"), profile.vpnPackages);
+                        readPackages(value.getJSONArray("directPackages"), profile.directPackages);
+                    } else {
+                        // Before 0.3.0 ALL retained a dormant list without a record of its mode.
+                        JSONArray legacy = value.getJSONArray("packages");
+                        if (!Profile.EXCEPT_SELECTED.equals(profile.mode)) readPackages(legacy, profile.vpnPackages);
+                        if (!Profile.ONLY_SELECTED.equals(profile.mode)) readPackages(legacy, profile.directPackages);
                     }
                     validateRecord(profile);
                     if (!ids.add(profile.id)) throw new IllegalStateException();
@@ -118,7 +122,8 @@ public class ProfileStore {
                     value.put("config", profile.config);
                     value.put("previousConfig", profile.previousConfig);
                     value.put("mode", profile.mode);
-                    value.put("packages", new JSONArray(profile.packages));
+                    value.put("vpnPackages", new JSONArray(profile.vpnPackages));
+                    value.put("directPackages", new JSONArray(profile.directPackages));
                     values.put(value);
                 }
                 JSONObject root = new JSONObject();
@@ -204,12 +209,22 @@ public class ProfileStore {
                 || profile.config.length() > ConfigPolicy.MAX_CONFIG_BYTES
                 || profile.config.getBytes(StandardCharsets.UTF_8).length > ConfigPolicy.MAX_CONFIG_BYTES
                 || profile.previousConfig == null || profile.previousConfig.getBytes(StandardCharsets.UTF_8).length > ConfigPolicy.MAX_CONFIG_BYTES
-                || profile.packages == null || profile.packages.size() > ConfigPolicy.MAX_PACKAGES
                 || (!Profile.ALL.equals(profile.mode) && !Profile.ONLY_SELECTED.equals(profile.mode)
                 && !Profile.EXCEPT_SELECTED.equals(profile.mode))) {
             throw new IllegalArgumentException();
         }
-        for (String packageName : profile.packages) {
+        validatePackages(profile.vpnPackages);
+        validatePackages(profile.directPackages);
+    }
+
+    private static void readPackages(JSONArray data, Set<String> target) throws Exception {
+        if (data.length() > ConfigPolicy.MAX_PACKAGES) throw new IllegalStateException();
+        for (int j = 0; j < data.length(); j++) target.add(data.getString(j));
+    }
+
+    private static void validatePackages(Set<String> packages) {
+        if (packages.size() > ConfigPolicy.MAX_PACKAGES) throw new IllegalArgumentException();
+        for (String packageName : packages) {
             if (packageName == null || packageName.length() > 255
                     || !packageName.matches("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)*")) {
                 throw new IllegalArgumentException();

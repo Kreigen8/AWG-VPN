@@ -21,7 +21,7 @@ public final class ExternalControlTest {
     private final ConnectionPreferences preferences = new ConnectionPreferences(context);
     private static Profile profile(String id, String name) {
         Profile value = new Profile(); value.id = id; value.name = name;
-        value.config = "private-config-never-in-an-intent"; value.packages.add("org.example.bank"); return value;
+        value.config = "private-config-never-in-an-intent"; value.mode = Profile.EXCEPT_SELECTED; value.packages().add("org.example.bank"); return value;
     }
     private final class Controller extends ExternalControl {
         final List<Profile> saved = new ArrayList<>(Arrays.asList(profile("alpha-id", "Alpha"), profile("bravo-id", "Bravo")));
@@ -59,7 +59,7 @@ public final class ExternalControlTest {
         assertEquals(ExternalControl.Result.ACCEPTED, value.handle(new Intent(ExternalControl.UP).putExtra("tunnel", "Bravo")));
         assertEquals("bravo-id", value.commands.get(1).getStringExtra(RouteVpnService.EXTRA_PROFILE_ID));
         assertEquals("private-config-never-in-an-intent", value.saved.get(0).config);
-        assertTrue(value.saved.get(0).packages.contains("org.example.bank"));
+        assertTrue(value.saved.get(0).packages().contains("org.example.bank"));
     }
     @Test public void downWithoutSelectorDoesNotOpenEncryptedStoreAndNamedDownUsesId() {
         preferences.setExternalControl(true); Controller value = new Controller();

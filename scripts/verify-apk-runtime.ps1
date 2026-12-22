@@ -46,6 +46,8 @@ $required = @(
     'Lru/routevpn/app/ExternalControl;',
     'Lru/routevpn/app/ExternalControlReceiver;',
     'Lru/routevpn/app/TunnelWatchdog;',
+    'Lru/routevpn/app/ConnectionHistory;',
+    'Lru/routevpn/app/TrafficRate;',
     'Lru/routevpn/app/DnsHealthProbe;',
     'Lru/routevpn/app/VpnApplication;',
     'Lru/routevpn/app/ConfigEditorActivity;',
@@ -57,5 +59,5 @@ $required = @(
     'Landroidx/core/content/FileProvider;'
 )
 $missing = @($required | Where-Object { -not $definitions.Contains($_) })
-if ($missing.Count -gt 0) { throw ('APK is missing required camera runtime class definitions: ' + ($missing -join ', ')) }
-Write-Output "APK camera runtime verified: all $($required.Count) required classes are defined in DEX."
+if ($missing.Count -gt 0) { throw ('APK is missing required runtime class definitions: ' + ($missing -join ', ')) }
+Write-Output "APK runtime verified: all $($required.Count) required classes are defined in DEX."

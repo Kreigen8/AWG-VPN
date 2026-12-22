@@ -44,6 +44,7 @@ public final class ConnectionServiceTest {
         volatile Tunnel.State state = Tunnel.State.DOWN;
         volatile Tunnel tunnel;
         volatile int ups;
+        volatile boolean failNext;
         final CopyOnWriteArrayList<Tunnel.State> calls = new CopyOnWriteArrayList<>();
         @Override public Set<String> getRunningTunnelNames() { return Collections.emptySet(); }
         @Override public Tunnel.State getState(Tunnel tunnel) { return state; }
@@ -52,6 +53,7 @@ public final class ConnectionServiceTest {
         @Override public String getVersion() { return "test-only"; }
         @Override public void setStatusCallback(StatusCallback callback) { }
         @Override public Tunnel.State setState(Tunnel tunnel, Tunnel.State value, Config config) {
+            if (value == Tunnel.State.UP && failNext) { failNext = false; throw new IllegalStateException(); }
             this.tunnel = tunnel; state = value; calls.add(value); if (value == Tunnel.State.UP) ups++;
             tunnel.onStateChange(value); return value;
         }
@@ -73,20 +75,34 @@ public final class ConnectionServiceTest {
             assertTrue(new ConnectionPreferences(service).shouldRestore());
         } finally { controller.destroy(); }
     }
-    @Test public void networkSwitchRebuildsAndManualStopCancelsQueuedRebuild() throws Exception {
+    @Test public void networkSwitchRetainsTunnelAndManualStopCancelsQueuedCheck() throws Exception {
         ServiceController<TestService> controller = Robolectric.buildService(TestService.class).create();
         try {
             TestService service = controller.get(); service.onStartCommand(connect(), 0, 1);
             // The fake reports UP before the owner has finished its startup bookkeeping.
             // Wait for the published selection before delivering a subsequent network change.
             await(() -> service.fake.ups == 1 && "profile-1".equals(new ProfileStore(service).getSelectedId()));
-            service.network(ShadowNetwork.newInstance(101)); await(() -> service.fake.ups == 2);
+            service.network(ShadowNetwork.newInstance(101));
+            await(() -> ConnectionHistory.read(service).contains("после смены сети"));
+            assertEquals(Collections.singletonList(Tunnel.State.UP), service.fake.calls);
             assertTrue(new ConnectionPreferences(service).wanted());
             service.network(ShadowNetwork.newInstance(102));
             assertEquals(Service.START_NOT_STICKY, service.onStartCommand(new Intent().setAction(RouteVpnService.ACTION_DISCONNECT), 0, 2));
             await(() -> service.fake.state == Tunnel.State.DOWN);
             Thread.sleep(1400);
-            assertEquals(2, service.fake.ups); assertFalse(new ConnectionPreferences(service).shouldRestore());
+            assertEquals(1, service.fake.ups); assertFalse(new ConnectionPreferences(service).shouldRestore());
+        } finally { controller.destroy(); }
+    }
+    @Test public void returningNetworkRetriesFailedStartup() throws Exception {
+        ServiceController<TestService> controller = Robolectric.buildService(TestService.class).create();
+        try {
+            TestService service = controller.get();
+            service.fake.failNext = true;
+            service.onStartCommand(connect(), 0, 1);
+            await(() -> RouteVpnService.snapshot().message.contains("Повторяем"));
+            service.network(ShadowNetwork.newInstance(222));
+            await(() -> service.fake.ups == 1);
+            assertEquals(Collections.singletonList(Tunnel.State.UP), service.fake.calls);
         } finally { controller.destroy(); }
     }
     @Test public void nullStickyIntentRestoresThePreviouslyRequestedProfile() throws Exception {

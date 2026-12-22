@@ -88,6 +88,15 @@ final class UnderlyingNetworkMonitor {
             listener.accept(selected);
         }
     }
+    String transportEvent(Network network) {
+        NetworkCapabilities caps = networks.get(network);
+        if (caps != null) {
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return "network_wifi";
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) return "network_cellular";
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) return "network_ethernet";
+        }
+        return "physical_network_changed";
+    }
     void close() {
         if (registered) {
             try { manager.unregisterNetworkCallback(callback); } catch (RuntimeException ignored) { }

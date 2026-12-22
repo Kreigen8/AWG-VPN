@@ -11,35 +11,48 @@ final class TunnelWatchdog {
     static final int FAILURE_LIMIT = 3, RESTART_LIMIT = 3;
     private final ArrayDeque<Long> restarts = new ArrayDeque<>();
     private long started, lastProgress, lastProbe, rx, handshake, progressSequence;
-    private boolean received;
+    private boolean received, checkingPath;
     private volatile int failures, totalRestarts;
 
     void started(long now) {
         started = now; lastProgress = now; lastProbe = now - PROBE_INTERVAL_MS;
-        rx = 0; handshake = 0; received = false; failures = 0; progressSequence++;
+        rx = 0; handshake = 0; received = checkingPath = false; failures = 0; progressSequence++;
     }
     void observe(long now, long receivedBytes, long latestHandshake) {
         if (receivedBytes > rx || latestHandshake > handshake) {
-            received = true; lastProgress = now; failures = 0; progressSequence++;
+            received = true; checkingPath = false; lastProgress = now; failures = 0; progressSequence++;
         }
         rx = receivedBytes; handshake = Math.max(handshake, latestHandshake);
     }
+    void networkChanged(long now) {
+        failures = 0;
+        progressSequence++;
+        checkingPath = true;
+        lastProbe = now - PROBE_INTERVAL_MS;
+    }
+    void stopChecking() {
+        checkingPath = false;
+        paused();
+    }
+    boolean checkingPath() { return checkingPath; }
     boolean shouldProbe(long now, boolean interactive) {
-        if (!interactive || now - started < STARTUP_GRACE_MS) return false;
+        if (!interactive) return false;
+        if (checkingPath) return now - lastProbe >= FAILED_PROBE_INTERVAL_MS;
+        if (now - started < STARTUP_GRACE_MS) return false;
         long quiet = received ? QUIET_MS : STARTUP_GRACE_MS;
         long interval = failures > 0 ? FAILED_PROBE_INTERVAL_MS : PROBE_INTERVAL_MS;
         return now - lastProgress >= quiet && now - lastProbe >= interval;
     }
     long beginProbe(long now) { lastProbe = now; return progressSequence; }
-    void paused() { failures = 0; }
+    void paused() { failures = 0; progressSequence++; }
     boolean complete(Result result, long now, long sequence) {
         // A reply received while the DNS probe was running is stronger evidence than its timeout.
         if (sequence != progressSequence) return false;
         if (result == Result.SUCCESS) {
-            received = true; lastProgress = now; failures = 0; progressSequence++;
+            received = true; checkingPath = false; lastProgress = now; failures = 0; progressSequence++;
             return false;
         }
-        if (result == Result.UNAVAILABLE) { failures = 0; return false; }
+        if (result == Result.UNAVAILABLE) { checkingPath = false; failures = 0; return false; }
         failures = Math.min(FAILURE_LIMIT, failures + 1);
         while (!restarts.isEmpty() && now - restarts.peekFirst() >= BUDGET_WINDOW_MS) restarts.removeFirst();
         return failures >= FAILURE_LIMIT && restarts.size() < RESTART_LIMIT

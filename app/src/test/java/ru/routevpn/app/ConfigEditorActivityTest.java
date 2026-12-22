@@ -35,7 +35,7 @@ public final class ConfigEditorActivityTest {
             @Override public void save(List<Profile> profiles) { saved = profiles.get(0).copy(); }
         }; }
     }
-    @Before public void prepare() { saved = ConnectionServiceTest.profile(); saved.id = "editor-fixture"; saved.packages.add("org.example.bank"); saved.mode = Profile.EXCEPT_SELECTED; }
+    @Before public void prepare() { saved = ConnectionServiceTest.profile(); saved.id = "editor-fixture"; saved.mode = Profile.EXCEPT_SELECTED; saved.packages().add("org.example.bank"); }
     private ActivityController<Editor> editor() throws Exception {
         ActivityController<Editor> controller = Robolectric.buildActivity(Editor.class, new Intent().putExtra(ConfigEditorActivity.EXTRA_ID, saved.id));
         controller.create().start().resume().visible();
@@ -57,7 +57,7 @@ public final class ConfigEditorActivityTest {
             while (!activity.isFinishing() && System.nanoTime() < deadline) { Shadows.shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(10); }
             assertTrue(activity.isFinishing()); assertEquals(before, saved.previousConfig);
             assertEquals("editor-fixture", saved.id); assertEquals(Profile.EXCEPT_SELECTED, saved.mode);
-            assertTrue(saved.packages.contains("org.example.bank")); assertTrue(saved.config.contains("192.0.2.20:51900"));
+            assertTrue(saved.packages().contains("org.example.bank")); assertTrue(saved.config.contains("192.0.2.20:51900"));
         }
     }
     @Test public void portraitAndRawLayoutsRenderWithVisibleSaveControl() throws Exception {

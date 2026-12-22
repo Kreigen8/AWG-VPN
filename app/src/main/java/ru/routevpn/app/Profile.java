@@ -16,7 +16,14 @@ public final class Profile {
     public String config = "";
     public String previousConfig = "";
     public String mode = ALL;
-    public Set<String> packages = new LinkedHashSet<>();
+    final Set<String> vpnPackages = new LinkedHashSet<>();
+    final Set<String> directPackages = new LinkedHashSet<>();
+
+    Set<String> packages() {
+        if (ONLY_SELECTED.equals(mode)) return vpnPackages;
+        if (EXCEPT_SELECTED.equals(mode)) return directPackages;
+        return java.util.Collections.emptySet();
+    }
 
     public Profile() {}
 
@@ -28,7 +35,8 @@ public final class Profile {
         result.config = config;
         result.previousConfig = previousConfig;
         result.mode = mode;
-        result.packages = new LinkedHashSet<>(packages);
+        result.vpnPackages.addAll(vpnPackages);
+        result.directPackages.addAll(directPackages);
         return result;
     }
 }

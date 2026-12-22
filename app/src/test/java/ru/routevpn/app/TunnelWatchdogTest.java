@@ -4,6 +4,16 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public final class TunnelWatchdogTest {
+    @Test public void speedMeasuresElapsedSecondsAndResetsAfterSleepRebuildAndCounterReset() {
+        TrafficRate rate = new TrafficRate();
+        rate.sample(0, 100, 50); assertEquals(0, rate.down);
+        rate.sample(500, 300, 150); assertEquals(0, rate.up);
+        rate.sample(2000, 700, 250); assertEquals(300, rate.down); assertEquals(100, rate.up);
+        rate.sample(4500, 950, 750); assertEquals(100, rate.down); assertEquals(200, rate.up);
+        rate.sample(24000, 7000, 5000); assertEquals(0, rate.down); assertEquals(0, rate.up);
+        rate.sample(26000, 50, 20); assertEquals(0, rate.down); assertEquals(0, rate.up);
+        rate.reset(); rate.sample(28000, 8000, 5000); assertEquals(0, rate.down); assertEquals(0, rate.up);
+    }
     @Test public void startupGraceAndSleepNeverTriggerProbes() {
         TunnelWatchdog value = new TunnelWatchdog(); value.started(0);
         assertFalse(value.shouldProbe(14_999, true)); assertTrue(value.shouldProbe(15_000, true));

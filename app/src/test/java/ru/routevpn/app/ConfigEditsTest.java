@@ -16,7 +16,8 @@ public final class ConfigEditsTest {
     @Test public void editingParametersPreservesIdentityAndLocalRouting() {
         Profile original = ConfigPolicy.parseImported("Личный VPN", HEADER + PEER);
         original.mode = Profile.EXCEPT_SELECTED;
-        original.packages.add("org.example.bank");
+        original.packages().add("org.example.bank");
+        original.vpnPackages.add("org.example.video");
         String draft = HEADER + "HeaderProtectionKey = " + KEY + "\n"
                 + "IncludedApplications = org.example.other\n"
                 + PEER.replace("192.0.2.1:51820", "192.0.2.2:51900");
@@ -24,18 +25,21 @@ public final class ConfigEditsTest {
         assertEquals(original.id, edited.id);
         assertEquals(original.name, edited.name);
         assertEquals(Profile.EXCEPT_SELECTED, edited.mode);
-        assertEquals(original.packages, edited.packages);
+        assertEquals(original.packages(), edited.packages());
         assertEquals("AmneziaWG 3.1", edited.protocol);
         assertEquals(draft, edited.config);
         assertEquals(original.config, edited.previousConfig);
         assertEquals(HEADER + PEER, original.config);
         assertEquals("AmneziaWG 2.0", original.protocol);
-        Config active = ConfigPolicy.build(edited, edited.packages);
+        Config active = ConfigPolicy.build(edited, edited.packages());
         assertEquals("192.0.2.2:51900", active.getPeers().get(0).getEndpoint().get().toString());
-        assertEquals(original.packages, active.getInterface().getExcludedApplications());
+        assertEquals(original.packages(), active.getInterface().getExcludedApplications());
         assertTrue(active.getInterface().getIncludedApplications().isEmpty());
-        edited.packages.clear();
-        assertEquals(1, original.packages.size());
+        assertEquals(original.vpnPackages, edited.vpnPackages);
+        edited.vpnPackages.clear();
+        assertEquals(1, original.vpnPackages.size());
+        edited.packages().clear();
+        assertEquals(1, original.packages().size());
     }
 
     @Test public void invalidDraftCannotChangeSavedProfileOrExposeInputInError() {

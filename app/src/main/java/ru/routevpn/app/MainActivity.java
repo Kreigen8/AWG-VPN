@@ -58,7 +58,7 @@ import java.util.concurrent.Executors;
 public final class MainActivity extends Activity {
     private static final int BG = Color.rgb(246, 245, 240);
     private static final int INK = Color.rgb(27, 42, 39);
-    private static final int MUTED = Color.rgb(106, 117, 111);
+    private static final int MUTED = Color.rgb(90, 106, 99);
     private static final int TEAL = Color.rgb(18, 104, 94);
     private static final int DARK = Color.rgb(15, 67, 60);
     private static final int LIME = Color.rgb(212, 242, 140);
@@ -81,7 +81,8 @@ public final class MainActivity extends Activity {
     private TextView connectionLabel, connectionTitle, connectionDescription, stats;
     private TextView profileName, profileDetail, routingSummary, editNotice;
     private Button connectButton, importButton, manageButton, appButton;
-    private LinearLayout profileRow;
+    private LinearLayout profileRow, rates;
+    private TextView downRate, upRate;
     private TextView updateSummary;
     private final UpdateManager.Listener updateListener = state -> {
         if (updateSummary == null) return;
@@ -191,9 +192,21 @@ public final class MainActivity extends Activity {
         connectButton = button("Добавить конфиг", LIME, DARK);
         add(connection, connectButton, 22);
         connectButton.setOnClickListener(view -> onConnect());
-        stats = text("", 12, Color.rgb(194, 217, 209), false);
+        rates = row();
+        downRate = text("", 15, Color.WHITE, true);
+        upRate = text("", 15, Color.WHITE, true);
+        downRate.setTag("download_rate");
+        upRate.setTag("upload_rate");
+        for (TextView rate : new TextView[]{downRate, upRate}) {
+            rate.setGravity(Gravity.CENTER);
+            rate.setFontFeatureSettings("tnum");
+            rates.addView(rate, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        add(connection, rates, 16);
+        stats = text("", 12, Color.rgb(204, 228, 219), false);
+        stats.setLineSpacing(dp(3), 1f);
         stats.setGravity(Gravity.CENTER);
-        add(connection, stats, 12);
+        add(connection, stats, 8);
 
         LinearLayout profileHeading = row();
         profileHeading.addView(text("Конфигурация", 19, INK, true), new LinearLayout.LayoutParams(0, -2, 1));
@@ -234,10 +247,10 @@ public final class MainActivity extends Activity {
         routingHelp.setContentDescription("Как работает маршрутизация приложений");
         routingHeading.addView(routingHelp, new LinearLayout.LayoutParams(dp(44), dp(44)));
         routingHelp.setOnClickListener(view -> new AlertDialog.Builder(this).setTitle("Правила маршрутизации")
-                .setMessage("Выбранные приложения используют VPN или работают напрямую в зависимости от режима. Правила действуют только в текущем профиле Android.\n\nИспользуются маршруты AllowedIPs из конфига: если указаны только отдельные сети, прочий трафик не входит в туннель.\n\nЕсли в настройках Android включено «Блокировать соединения без VPN», приложения «напрямую» останутся без интернета.")
+                .setMessage("У режимов «Только выбранные через VPN» и «Выбранные напрямую» свои списки. Изменения в одном не влияют на другой. Правила действуют только в текущем профиле Android.\n\nИспользуются маршруты AllowedIPs из конфига: если указаны только отдельные сети, прочий трафик не входит в туннель.\n\nЕсли в настройках Android включено «Блокировать соединения без VPN», приложения «напрямую» останутся без интернета.")
                 .setPositiveButton("Понятно", null).show());
         add(page, routingHeading, 21);
-        TextView routingIntro = text("Правила сохраняются отдельно для каждого конфига.", 13, MUTED, false);
+        TextView routingIntro = text("В каждом конфиге два отдельных списка. Работает только выбранный режим.", 13, MUTED, false);
         routingIntro.setLineSpacing(dp(2), 1f);
         add(page, routingIntro, 6);
         LinearLayout routingCard = card(Color.WHITE, 18);
@@ -287,7 +300,11 @@ public final class MainActivity extends Activity {
         restore.setChecked(connectionOptions.autoReconnect());
         restore.setOnCheckedChangeListener((button, enabled) -> connectionOptions.setAutoReconnect(enabled));
         add(page, restore, 12);
-        add(page, text("После смены сети, сна и сбоев связи восстанавливается последнее включённое подключение. Ручное отключение запоминается.", 12, MUTED, false), 8);
+        add(page, text("После смены сети и сна приложение проверит связь и при необходимости перезапустит VPN. Ручное отключение запоминается.", 12, MUTED, false), 8);
+        Button history = textButton("История подключения");
+        history.setTag("connection_history");
+        history.setOnClickListener(view -> showHistory());
+        add(page, history, 8);
         Button systemVpn = textButton("Автозапуск: настройки VPN Android");
         systemVpn.setOnClickListener(view -> {
             try { startActivity(new Intent(android.provider.Settings.ACTION_VPN_SETTINGS)); }
@@ -333,6 +350,20 @@ public final class MainActivity extends Activity {
         add(page, updates, 6);
     }
 
+    private void showHistory() {
+        String history = ConnectionHistory.read(this);
+        AlertDialog.Builder panel = new AlertDialog.Builder(this).setTitle("История подключения")
+                .setMessage(history.isEmpty() ? "Пока нет событий. Здесь появятся результаты проверок связи и причины перезапусков."
+                        : "Последние события на этом устройстве, начиная с новых.\n\n" + history)
+                .setPositiveButton("Закрыть", null);
+        if (!history.isEmpty()) panel.setNeutralButton("Очистить", (dialog, which) ->
+                new AlertDialog.Builder(this).setTitle("Очистить историю подключения?")
+                        .setMessage("Конфиги и правила приложений сохранятся.")
+                        .setNegativeButton("Отмена", null)
+                        .setPositiveButton("Очистить", (confirm, action) -> ConnectionHistory.clear(this)).show());
+        panel.show();
+    }
+
     private void render() {
         if (connectionLabel == null) return;
         Profile profile = selected();
@@ -357,10 +388,15 @@ public final class MainActivity extends Activity {
         else connectionDescription.setText("Подключите «" + profile.name + "», чтобы применить выбранные правила.");
         connectButton.setText(importing ? "Импортируем…" : connected ? "Отключить VPN" : connecting ? "Остановить подключение" : disconnecting ? "Отключаем…" : profile == null ? "Добавить конфиг" : "Подключить VPN");
         connectButton.setEnabled(storageReady && !importing && !disconnecting);
-        stats.setVisibility(connected ? View.VISIBLE : View.GONE);
-        if (connected) {
-            String handshake = nonEmpty(state.message, state.handshake > 0 ? "Обмен с сервером есть" : "Ожидание ответа сервера");
-            stats.setText("↓ " + bytes(state.rx) + "     ↑ " + bytes(state.tx) + "\n" + handshake);
+        boolean showRates = connected || (connecting && (state.rx > 0 || state.tx > 0 || state.handshake > 0));
+        rates.setVisibility(showRates ? View.VISIBLE : View.GONE);
+        stats.setVisibility(showRates ? View.VISIBLE : View.GONE);
+        if (showRates) {
+            downRate.setText("Приём\n" + bytes(state.down) + "/с");
+            upRate.setText("Отправка\n" + bytes(state.up) + "/с");
+            long age = Math.max(0, System.currentTimeMillis() / 1000 - state.handshake);
+            String handshake = state.handshake > 0 ? "\nРукопожатие " + (age < 60 ? age + " с" : age / 60 + " мин") + " назад" : "";
+            stats.setText("Получено " + bytes(state.rx) + "  ·  Отправлено " + bytes(state.tx) + handshake);
         }
         profileName.setText(profile == null ? "Конфиг не добавлен" : profile.name);
         profileDetail.setText(profile == null ? "Импортируйте файл .conf" : nonEmpty(profile.protocol, "AmneziaWG") + "  ·  Профилей: " + profiles.size());
@@ -373,7 +409,10 @@ public final class MainActivity extends Activity {
             TextView option = modeViews.get(i);
             boolean chosen = profile != null && modes[i].equals(profile.mode);
             option.setSelected(chosen);
-            option.setText((chosen ? "●  " : "○  ") + option.getTag());
+            String count = profile == null || i == 0 ? "" : "  ·  " +
+                    (Profile.ONLY_SELECTED.equals(modes[i]) ? profile.vpnPackages.size() : profile.directPackages.size());
+            option.setText((chosen ? "●  " : "○  ") + option.getTag() + count);
+            option.setContentDescription(option.getTag() + count);
             option.setTextColor(chosen ? TEAL : INK);
             option.setBackground(rounded(chosen ? Color.rgb(233, 243, 229) : BG, 12));
             option.setEnabled(editable && profile != null);
@@ -383,7 +422,7 @@ public final class MainActivity extends Activity {
         boolean appsRelevant = profile != null && !"ALL".equals(profile.mode);
         appButton.setVisibility(appsRelevant ? View.VISIBLE : View.GONE);
         appButton.setEnabled(editable && appsRelevant);
-        appButton.setText(profile == null || profile.packages.isEmpty() ? "Выбрать приложения" : "Изменить список · " + profile.packages.size());
+        appButton.setText(profile == null || profile.packages().isEmpty() ? "Выбрать приложения" : "Изменить список · " + profile.packages().size());
         editNotice.setVisibility(active ? View.VISIBLE : View.GONE);
         editNotice.setText("Чтобы изменить конфиг или правила приложений, отключите VPN, внесите изменения и подключитесь снова.");
         if (active && appsDialog != null && appsDialog.isShowing()) appsDialog.dismiss();
@@ -391,14 +430,14 @@ public final class MainActivity extends Activity {
 
     private String routeSummary(Profile profile) {
         if (profile == null) return "";
-        int count = profile.packages.size();
+        int count = profile.packages().size();
         if ("ONLY_SELECTED".equals(profile.mode)) return count == 0
                 ? "Выберите хотя бы одно приложение. Остальные будут работать напрямую."
                 : "Через VPN — выбранные приложения (" + count + "). Все остальные — напрямую.";
         if ("EXCEPT_SELECTED".equals(profile.mode)) return count == 0
                 ? "Список исключений пуст: все приложения идут через VPN."
                 : "Напрямую — выбранные приложения (" + count + "). Все остальные — через VPN.";
-        return "Все приложения используют VPN. Список выбранных приложений сохранён и сейчас не применяется.";
+        return "Все приложения используют VPN. Оба списка сохранены и сейчас не применяются.";
     }
 
     private static boolean active(RouteVpnService.State state) {
@@ -422,7 +461,7 @@ public final class MainActivity extends Activity {
         }
         Profile profile = selected();
         if (profile == null) { importMenu(); return; }
-        if ("ONLY_SELECTED".equals(profile.mode) && profile.packages.isEmpty()) {
+        if ("ONLY_SELECTED".equals(profile.mode) && profile.packages().isEmpty()) {
             toast("Выберите приложения, которые должны использовать VPN.");
             pickApps();
             return;
@@ -729,7 +768,8 @@ public final class MainActivity extends Activity {
     private void pickApps() {
         if (!ensureEditable() || selected() == null) return;
         final String profileId = selectedId;
-        final Set<String> draft = new HashSet<>(selected().packages);
+        if (Profile.ALL.equals(selected().mode)) return;
+        final Set<String> draft = new HashSet<>(selected().packages());
         final boolean bypass = "EXCEPT_SELECTED".equals(selected().mode);
         Dialog dialog = new Dialog(this, android.R.style.Theme_Material_Light_NoActionBar);
         appsDialog = dialog;
@@ -790,7 +830,11 @@ public final class MainActivity extends Activity {
             if (!ensureEditable() || find(profileId) == null) return;
             if (!bypass && draft.isEmpty()) { toast("Выберите хотя бы одно приложение для VPN."); return; }
             List<Profile> updated = copyProfiles();
-            for (Profile profile : updated) if (profileId.equals(profile.id)) profile.packages = new HashSet<>(draft);
+            for (Profile profile : updated) if (profileId.equals(profile.id)) {
+                Set<String> target = bypass ? profile.directPackages : profile.vpnPackages;
+                target.clear();
+                target.addAll(draft);
+            }
             if (save(updated, selectedId)) { dialog.dismiss(); toast("Правила приложений сохранены"); }
         });
         dialog.setContentView(panel);

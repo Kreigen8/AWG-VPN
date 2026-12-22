@@ -25,6 +25,7 @@ public final class ConnectionWatchdogTest {
         volatile long now = 1_000_000;
         final AtomicInteger probeCalls = new AtomicInteger();
         volatile CountDownLatch gate;
+        volatile TunnelWatchdog.Result reply = TunnelWatchdog.Result.FAILURE;
         @Override protected long elapsedTime() { return now; }
         @Override protected boolean screenInteractive() { return true; }
         @Override protected Network ownVpnNetwork() { return ShadowNetwork.newInstance(501); }
@@ -35,7 +36,7 @@ public final class ConnectionWatchdogTest {
         @Override protected TunnelWatchdog.Result performHealthProbe(DnsHealthProbe probe) {
             probeCalls.incrementAndGet(); CountDownLatch value = gate;
             if (value != null) try { value.await(2, TimeUnit.SECONDS); } catch (InterruptedException cancelled) { }
-            return TunnelWatchdog.Result.FAILURE;
+            return reply;
         }
         void check() { requestHealthCheck(false); }
         String diagnostics() { StringWriter text = new StringWriter(); dump(null, new PrintWriter(text), new String[0]); return text.toString(); }
@@ -67,6 +68,35 @@ public final class ConnectionWatchdogTest {
             assertEquals("profile-1", new ConnectionPreferences(service).profileId());
         } finally { controller.destroy(); }
     }
+    @Test public void handoverChecksNewPathWithoutRestartingOrCarryingOverOldFailures() throws Exception {
+        ServiceController<HealthService> controller = Robolectric.buildService(HealthService.class).create();
+        try {
+            HealthService service = start(controller); failTwice(service);
+            service.reply = TunnelWatchdog.Result.SUCCESS;
+            service.network(null);
+            service.network(ShadowNetwork.newInstance(102));
+            service.network(ShadowNetwork.newInstance(103));
+            await(() -> service.diagnostics().contains("probe=SUCCESS"));
+            assertTrue(service.diagnostics().contains("probeFailures=0"));
+            assertEquals(3, service.probeCalls.get());
+            assertEquals(1, service.fake.calls.size());
+            assertTrue(ConnectionHistory.read(service).contains("DNS внутри VPN ответил"));
+        } finally { controller.destroy(); }
+    }
+    @Test public void stalledNewPathRequiresThreeFreshFailuresBeforeRebuild() throws Exception {
+        ServiceController<HealthService> controller = Robolectric.buildService(HealthService.class).create();
+        try {
+            HealthService service = start(controller);
+            service.network(ShadowNetwork.newInstance(301));
+            await(() -> service.diagnostics().contains("probeFailures=1"));
+            service.now += 10_001; service.check();
+            await(() -> service.diagnostics().contains("probeFailures=2"));
+            assertEquals(1, service.fake.ups);
+            service.now += 10_001; service.check();
+            await(() -> service.fake.ups == 2);
+            assertTrue(ConnectionHistory.read(service).contains("Перезапуск туннеля"));
+        } finally { controller.destroy(); }
+    }
     @Test public void manualDisconnectCancelsLateFailedProbeAndDoesNotReconnect() throws Exception {
         ServiceController<HealthService> controller = Robolectric.buildService(HealthService.class).create();
         try {
@@ -89,6 +119,18 @@ public final class ConnectionWatchdogTest {
             assertEquals(1, service.fake.ups); assertTrue(service.diagnostics().contains("watchdogRestarts=0"));
         } finally { controller.destroy(); }
     }
+    @Test public void disablingAutomaticRecoveryClearsPendingHandover() throws Exception {
+        ServiceController<HealthService> controller = Robolectric.buildService(HealthService.class).create();
+        try {
+            HealthService service = start(controller);
+            service.network(ShadowNetwork.newInstance(902));
+            await(() -> service.diagnostics().contains("probeFailures=1"));
+            new ConnectionPreferences(service).setAutoReconnect(false);
+            service.now += 30_000; service.check();
+            await(() -> service.diagnostics().contains("probeFailures=0"));
+            assertEquals(1, service.probeCalls.get()); assertEquals(1, service.fake.ups);
+        } finally { controller.destroy(); }
+    }
     @Test public void disabledAutomaticRecoveryDoesNotLaunchHealthProbes() throws Exception {
         ServiceController<HealthService> controller = Robolectric.buildService(HealthService.class).create();
         try {
@@ -100,7 +142,7 @@ public final class ConnectionWatchdogTest {
     @Test public void diagnosticsExcludeProfileIdentityAndConfigurationSecrets() throws Exception {
         ServiceController<HealthService> controller = Robolectric.buildService(HealthService.class).create();
         try {
-            HealthService service = start(controller); String text = service.diagnostics();
+            HealthService service = start(controller); String text = service.diagnostics() + ConnectionHistory.read(service);
             for (String secret : new String[] {"profile-1", "Synthetic", ConnectionServiceTest.KEY, "192.0.2.1", "192.0.2.53", "PrivateKey", "Endpoint"})
                 assertFalse("Diagnostics include secret/identity field", text.contains(secret));
             assertTrue(text.contains("routingMode=ALL")); assertTrue(text.contains("dnsServers=1"));
