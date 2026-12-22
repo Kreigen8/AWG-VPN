@@ -18,6 +18,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"strings"
+	"sync"
 	"unsafe"
 
 	"github.com/amnezia-vpn/amneziawg-go/v3/conn"
@@ -50,6 +51,8 @@ type TunnelHandle struct {
 	uapi   net.Listener
 }
 
+// Statistics polling and VPN revocation can race with a tunnel replacement.
+var handlesMu sync.Mutex
 var tunnelHandles map[int32]TunnelHandle
 
 func init() {
@@ -74,6 +77,8 @@ func init() {
 
 //export awgTurnOn
 func awgTurnOn(interfaceName string, tunFd int32, settings string) int32 {
+	handlesMu.Lock()
+	defer handlesMu.Unlock()
 	tag := cstring("AmneziaWG/" + interfaceName)
 	logger := &device.Logger{
 		Verbosef: AndroidLogger{level: C.ANDROID_LOG_DEBUG, tag: tag}.Printf,
@@ -148,6 +153,8 @@ func awgTurnOn(interfaceName string, tunFd int32, settings string) int32 {
 
 //export awgTurnOff
 func awgTurnOff(tunnelHandle int32) {
+	handlesMu.Lock()
+	defer handlesMu.Unlock()
 	handle, ok := tunnelHandles[tunnelHandle]
 	if !ok {
 		return
@@ -161,6 +168,8 @@ func awgTurnOff(tunnelHandle int32) {
 
 //export awgGetSocketV4
 func awgGetSocketV4(tunnelHandle int32) int32 {
+	handlesMu.Lock()
+	defer handlesMu.Unlock()
 	handle, ok := tunnelHandles[tunnelHandle]
 	if !ok {
 		return -1
@@ -178,6 +187,8 @@ func awgGetSocketV4(tunnelHandle int32) int32 {
 
 //export awgGetSocketV6
 func awgGetSocketV6(tunnelHandle int32) int32 {
+	handlesMu.Lock()
+	defer handlesMu.Unlock()
 	handle, ok := tunnelHandles[tunnelHandle]
 	if !ok {
 		return -1
@@ -195,6 +206,8 @@ func awgGetSocketV6(tunnelHandle int32) int32 {
 
 //export awgGetConfig
 func awgGetConfig(tunnelHandle int32) *C.char {
+	handlesMu.Lock()
+	defer handlesMu.Unlock()
 	handle, ok := tunnelHandles[tunnelHandle]
 	if !ok {
 		return nil

@@ -1,0 +1,25 @@
+name: Build AmneziaWG engine
+on:
+  workflow_dispatch:
+  push:
+    branches: ['build/awg-*']
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile four Android libraries
+        run: |
+          cat "$ANDROID_NDK_HOME/source.properties"
+          bash scripts/build-engine.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: awg-android-20261221
+          path: build/engine/
+          if-no-files-found: error
+          retention-days: 7
